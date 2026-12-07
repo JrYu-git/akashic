@@ -5,7 +5,7 @@
 首个可分发版本。
 
 - `SPEC.md`：沉淀规范 v1（目录、流水格式、七节结构、自检清单）
-- `distill.py`：单文件零依赖，四个子命令 `init` / `log` / `scan` / `index`
+- `akashic.py`：单文件零依赖，四个子命令 `init` / `log` / `scan` / `index`
 - `templates/`：可直接贴进对话的提示词，以及贴进 AGENTS.md 的片段
 - `examples/`：一份填好的沉淀文件 + 一份流水
 - 不联网、不上传、不依赖第三方库

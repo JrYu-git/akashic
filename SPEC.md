@@ -78,7 +78,7 @@
 ## 七、没做完的 / 下次接手先看这里
 ```
 
-front-matter 里 **`标题` 和 `一句话` 会被 `distill.py index` 读走**，其余字段只给人看。
+front-matter 里 **`标题` 和 `一句话` 会被 `akashic.py index` 读走**，其余字段只给人看。
 
 （也可以跳过 front-matter，那样索引会退化成用文件名当标题。）
 
@@ -117,7 +117,7 @@ front-matter 里 **`标题` 和 `一句话` 会被 `distill.py index` 读走**�
 - 2026-01-15 · 标题 · 一句话价值 · [文件名](文件名)
 ```
 
-手写或 `distill.py index` 重建都行。
+手写或 `akashic.py index` 重建都行。
 
 ---
 

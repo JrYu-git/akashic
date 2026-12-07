@@ -1,4 +1,9 @@
-# session-distill
+# akashic
+
+**Akashic** — 阿卡夏记录：传说中记录宇宙一切事件的那本账。
+
+对话会消失，但发生过的事不该消失。这个工具就是把每次对话写进你自己的阿卡夏记录。
+
 
 **让每次 AI 对话的产出都留下来。**
 
@@ -82,13 +87,13 @@
 如果一段对话里来回几十轮，手写太麻烦，用脚本记账：
 
 ```bash
-python distill.py init                  # 建目录（默认 ./session-notes）
-python distill.py log "改了什么，结论是什么"
-python distill.py scan                  # 找出上次扫描后有变化的文件
-python distill.py index                 # 重建 INDEX.md
+python akashic.py init                  # 建目录（默认 ./session-notes）
+python akashic.py log "改了什么，结论是什么"
+python akashic.py scan                  # 找出上次扫描后有变化的文件
+python akashic.py index                 # 重建 INDEX.md
 ```
 
-`distill.py` 是单文件、纯标准库、Python 3.8+，不动网络。
+`akashic.py` 是单文件、纯标准库、Python 3.8+，不动网络。
 
 `log` 会按环境变量自动分会话（`SESSION_ID` / `DSH_SESSION_ID` / `CLAUDE_SESSION_ID` / `TERM_SESSION_ID`），没有就按当天。
 
@@ -127,7 +132,7 @@ session-notes/
 ├─ 2026-01-15-主题.md       沉淀文件（七节结构）
 ├─ _流水/
 │  └─ <会话>.md            每轮的流水记录
-└─ .distill/
+└─ .akashic/
    └─ scan-state.json      scan 的状态（文件 sha256）
 ```
 

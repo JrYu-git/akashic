@@ -16,7 +16,7 @@ echo "## $(date +%H:%M) · 这轮在干什么" >> "session-notes/_流水/${SID}.
 或者用脚本：
 
 ```bash
-python distill.py log "做了什么、结论是什么"
+python akashic.py log "做了什么、结论是什么"
 ```
 
 ### 一条记录的样子

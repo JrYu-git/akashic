@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+akashic · 单文件零依赖的命令行工具
+
+四个命令：
+    python akashic.py init            建目录、写索引、打印接入说明
+    python akashic.py log "做了什么"   往当前会话的流水里追加一条（也可从 stdin 读）
+    python akashic.py scan            找出自上次扫描后新增/改动的文件
+    python akashic.py index           重建 INDEX.md
+
+设计原则：
+- 只操作本地文件，不联网、不上传、不装依赖
+- 任何时候中断都不损坏已有数据
+- 认环境变量 AKASHIC_DIR 作为笔记目录，默认 ./session-notes
+"""
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import sys
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+DEFAULT_DIR = os.environ.get("AKASHIC_DIR") or os.path.join(os.getcwd(), "session-notes")
+FLOW = "_流水"
+META = ".akashic"
+STATE = os.path.join(META, "scan-state.json")
+
+INDEX_HEADER = """# 会话沉淀索引
+
+> 每写一份沉淀文件，在下面加一行。新会话先读这里。
+> 格式：`- 日期 · 标题 · 一句话价值 · 文件`
+
+"""
+
+
+def now():
+    return datetime.datetime.now()
+
+
+def ensure_layout(root):
+    for sub in (FLOW, META):
+        os.makedirs(os.path.join(root, sub), exist_ok=True)
+    index = os.path.join(root, "INDEX.md")
+    if not os.path.exists(index):
+        with open(index, "w", encoding="utf-8") as f:
+            f.write(INDEX_HEADER)
+
+
+def session_name(explicit=None):
+    """会话标识：优先 --session，其次环境变量，最后按当天"""
+    for key in ("SESSION_ID", "DSH_SESSION_ID", "CLAUDE_SESSION_ID", "TERM_SESSION_ID"):
+        v = os.environ.get(key)
+        if v:
+            v = re.sub(r"^session-", "", v)
+            return re.sub(r"[^A-Za-z0-9_-]", "", v)[:12] or "session"
+    return explicit or now().strftime("%Y%m%d")
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_front_matter(path):
+    """读文件开头的 --- 块，取 标题 / 一句话 / 日期；没有就用文件名"""
+    info = {"标题": "", "一句话": "", "日期": ""}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            head = f.read(2000)
+    except OSError:
+        return info
+    head = head.lstrip("\ufeff")          # 去掉 BOM，Windows 下常见
+    head = head.replace("\r\n", "\n")     # 统一换行
+    if not head.startswith("---"):
+        return info
+    end = head.find("\n---", 3)
+    block = head[3:end] if end > 0 else ""
+    for line in block.splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            k, v = k.strip(), v.strip()
+            if k in info:
+                info[k] = v
+    return info
+
+
+def cmd_init(args):
+    root = os.path.abspath(args.dir or DEFAULT_DIR)
+    ensure_layout(root)
+    print("已建好：{}".format(root))
+    print("  INDEX.md        索引")
+    print("  {}/      每轮流水的目录".format(FLOW))
+    print("  {}/        扫描状态".format(META))
+    print("""
+下一步（三选一）：
+
+1. 懒人模式：把 templates/提示词-会话沉淀.md 的内容贴进 AI 对话
+2. 半自动：把 templates/AGENTS-片段.md 追加到项目的 AGENTS.md
+3. 命令行：
+     python akashic.py log "做了 X，结论是 Y"
+     python akashic.py scan
+     python akashic.py index
+""")
+
+
+def cmd_log(args):
+    root = os.path.abspath(args.dir or DEFAULT_DIR)
+    ensure_layout(root)
+    text = args.text
+    if not text and not sys.stdin.isatty():
+        text = sys.stdin.read()
+    text = (text or "").strip()
+    if not text:
+        print("没内容可记：给我一句话，或者从 stdin 管道传入。")
+        return 2
+
+    sid = session_name(args.session)
+    path = os.path.join(root, FLOW, sid + ".md")
+    stamp = now().strftime("%H:%M")
+    first, _, rest = text.partition("\n")
+    lines = ["", "## {} · {}".format(stamp, first.strip())]
+    if rest.strip():
+        for ln in rest.strip().splitlines():
+            lines.append(ln if ln.startswith("-") else "- " + ln)
+    else:
+        # 单句输入：补上规范里的「做了什么」前缀
+        lines.append("- 做了什么：{}".format(first.strip()))
+
+    new_file = not os.path.exists(path)
+    with open(path, "a", encoding="utf-8") as f:
+        if new_file:
+            f.write("# 会话流水 · {}\n\n- 起始：{}\n- 目录：{}\n".format(
+                sid, now().strftime("%Y-%m-%d %H:%M"), root))
+        f.write("\n".join(lines) + "\n")
+    print("已追加到 {}".format(path))
+
+
+def cmd_scan(args):
+    root = os.path.abspath(args.dir or DEFAULT_DIR)
+    ensure_layout(root)
+    state_path = os.path.join(root, STATE)
+    state = {}
+    if os.path.exists(state_path):
+        try:
+            with open(state_path, encoding="utf-8") as f:
+                state = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            state = {}
+
+    files = []
+    for name in sorted(os.listdir(root)):
+        if name.endswith(".md") and not name.startswith("_") and name != "INDEX.md":
+            files.append(os.path.join(root, name))
+    flow_dir = os.path.join(root, FLOW)
+    if os.path.isdir(flow_dir):
+        for name in sorted(os.listdir(flow_dir)):
+            if name.endswith(".md"):
+                files.append(os.path.join(flow_dir, name))
+
+    changed = []
+    for p in files:
+        try:
+            digest = sha256(p)
+        except OSError:
+            continue
+        if state.get(os.path.abspath(p)) != digest:
+            changed.append({"path": os.path.abspath(p), "sha256": digest,
+                            "bytes": os.path.getsize(p)})
+
+    print("笔记目录: {}".format(root))
+    print("  md 文件   : {}".format(len(files)))
+    print("  有变化    : {}".format(len(changed)))
+    if args.verbose:
+        for c in changed:
+            print("   {:>7.1f} KB  {}".format(c["bytes"] / 1024, os.path.basename(c["path"])))
+    if not changed:
+        print("\n没有新内容。")
+        return 0
+
+    if args.out:
+        outdir = os.path.abspath(args.out)
+        os.makedirs(outdir, exist_ok=True)
+        with open(os.path.join(outdir, "manifest.json"), "w", encoding="utf-8") as f:
+            json.dump({"generated": now().strftime("%Y-%m-%d %H:%M:%S"),
+                       "count": len(changed), "inputs": changed}, f,
+                      ensure_ascii=False, indent=2)
+        with open(os.path.join(outdir, "files.txt"), "w", encoding="utf-8") as f:
+            for c in changed:
+                f.write(c["path"] + "\n")
+        print("\n已写出清单: {}".format(outdir))
+
+    if not args.dry_run:
+        for c in changed:
+            state[c["path"]] = c["sha256"]
+        with open(state_path, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+    return 0
+
+
+def cmd_index(args):
+    root = os.path.abspath(args.dir or DEFAULT_DIR)
+    ensure_layout(root)
+    rows = []
+    for name in sorted(os.listdir(root)):
+        if not name.endswith(".md") or name.startswith("_") or name == "INDEX.md":
+            continue
+        p = os.path.join(root, name)
+        info = read_front_matter(p)
+        m = re.match(r"(\d{4}-\d{2}-\d{2})", name)
+        rows.append({
+            "date": info["日期"] or (m.group(1) if m else ""),
+            "title": info["标题"] or name[:-3],
+            "value": info["一句话"],
+            "file": name,
+        })
+    rows.sort(key=lambda r: (r["date"], r["file"]))
+
+    out = [INDEX_HEADER]
+    if not rows:
+        out.append("（还没有沉淀文件）\n")
+    for r in rows:
+        out.append("- {} · {} · {} · [{}]({})".format(
+            r["date"] or "—", r["title"], r["value"] or "—", r["file"], r["file"]))
+    out.append("")
+    with open(os.path.join(root, "INDEX.md"), "w", encoding="utf-8") as f:
+        f.write("\n".join(out))
+    print("INDEX.md 已重建，收录 {} 份。".format(len(rows)))
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="akashic", description="对话沉淀工具（本地、零依赖）")
+    ap.add_argument("--dir", help="笔记目录（默认 ./session-notes 或 $AKASHIC_DIR）")
+    sub = ap.add_subparsers(dest="cmd")
+
+    p = sub.add_parser("init", help="初始化笔记目录")
+    p.set_defaults(func=cmd_init)
+
+    p = sub.add_parser("log", help="追加一条流水")
+    p.add_argument("text", nargs="?", help="内容；省略则从 stdin 读")
+    p.add_argument("--session", help="会话标识，默认取环境变量")
+    p.set_defaults(func=cmd_log)
+
+    p = sub.add_parser("scan", help="找出有变化的文件")
+    p.add_argument("--out", help="把清单写到这个目录")
+    p.add_argument("--verbose", "-v", action="store_true", help="逐个列出")
+    p.add_argument("--dry-run", action="store_true", help="不更新扫描状态")
+    p.set_defaults(func=cmd_scan)
+
+    p = sub.add_parser("index", help="重建 INDEX.md")
+    p.set_defaults(func=cmd_index)
+
+    args = ap.parse_args()
+    if not getattr(args, "func", None):
+        ap.print_help()
+        return 0
+    return args.func(args) or 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
