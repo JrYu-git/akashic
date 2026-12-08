@@ -115,6 +115,27 @@ python akashic.py idea "一个想法" --tag 杂项      # 丢进想法收件箱�
 
 ---
 
+
+## 桌面小窗（可选，Windows）
+
+想法攒在脑子里会丢，命令行又懒得开。desk_idea.py 把它放到桌面上：
+
+`ash
+python desk_idea.py --dir ./session-notes
+`
+
+- 贴着屏幕右下角，**永远在所有窗口下面**，不挡东西
+- Win+D 回桌面就看见，点一下直接打字，Enter 存进同一个想法库
+- Win+Alt+I 随时唤起，不用先切桌面
+- 支持 #标签，自动解析
+
+它只是输入面板，数据仍然写 _想法.jsonl，和命令行共用一份。
+
+开机自启：把下面存成 %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\akashic-idea.vbs 即可静默启动。
+
+`bs
+CreateObject("WScript.Shell").Run "pythonw ""D:\path\to\akashic\desk_idea.py"" --dir ""D:\path\to\notes""", 0, False
+`
 ## 不做的事
 
 - ❌ 不连任何 API
