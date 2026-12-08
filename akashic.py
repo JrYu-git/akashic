@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 akashic · 单文件零依赖的命令行工具
@@ -32,6 +32,9 @@ DEFAULT_DIR = os.environ.get("AKASHIC_DIR") or os.path.join(os.getcwd(), "sessio
 FLOW = "_流水"
 META = ".akashic"
 STATE = os.path.join(META, "scan-state.json")
+# 流水文件名的会话号长度。log 和 reconcile 必须用同一个值，
+# 否则会「按 12 位写、按 8 位找」，所有流水都认不出来（见 issue #1）。
+SID_LEN = 8
 
 INDEX_HEADER = """# 会话沉淀索引
 
@@ -55,13 +58,33 @@ def ensure_layout(root):
 
 
 def session_name(explicit=None):
-    """会话标识：优先 --session，其次环境变量，最后按当天"""
+    """会话标识：优先环境变量，其次当天日期。长度统一用 SID_LEN，别在别处再截。"""
     for key in ("SESSION_ID", "DSH_SESSION_ID", "CLAUDE_SESSION_ID", "TERM_SESSION_ID"):
         v = os.environ.get(key)
         if v:
             v = re.sub(r"^session-", "", v)
-            return re.sub(r"[^A-Za-z0-9_-]", "", v)[:12] or "session"
+            return re.sub(r"[^A-Za-z0-9_-]", "", v)[:SID_LEN] or "session"
     return explicit or now().strftime("%Y%m%d")
+
+
+def resolve_flow(flow_dir, sid_key):
+    """找到某个会话对应的流水文件。
+
+    先精确匹配，再按前缀找——这样既兼容历史上用别的长度命名的文件，
+    也不会因为改了截断长度就把旧流水认不出来。
+    """
+    if not os.path.isdir(flow_dir):
+        return None
+    exact = os.path.join(flow_dir, sid_key + ".md")
+    if os.path.exists(exact):
+        return exact
+    try:
+        for fn in sorted(os.listdir(flow_dir)):
+            if fn.endswith(".md") and fn[:-3].startswith(sid_key):
+                return os.path.join(flow_dir, fn)
+    except OSError:
+        pass
+    return None
 
 
 def sha256(path):
@@ -126,7 +149,9 @@ def cmd_log(args):
         return 2
 
     sid = session_name(args.session)
-    path = os.path.join(root, FLOW, sid + ".md")
+    flow_dir = os.path.join(root, FLOW)
+    # 已有流水（不管历史上是几位命名）就续写它，别另起一个新文件把历史劈成两半
+    path = resolve_flow(flow_dir, sid) or os.path.join(flow_dir, sid + ".md")
     stamp = now().strftime("%H:%M")
     first, _, rest = text.partition("\n")
     lines = ["", "## {} · {}".format(stamp, first.strip())]
@@ -551,7 +576,7 @@ def cmd_reconcile(args):
                 forks += 1
                 continue
 
-        flow = os.path.join(flow_dir, sid8 + ".md")
+        flow = resolve_flow(flow_dir, sid8) or os.path.join(flow_dir, sid8 + ".md")
         rows.append({"sid8": sid8, "created": created, "turns": turns,
                      "expected": expected, "flow": flow,
                      "have": count_flow_entries(flow)})
