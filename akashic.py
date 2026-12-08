@@ -239,6 +239,130 @@ def cmd_index(args):
     return 0
 
 
+# ------------------------------------------------------------------ assets
+# 判据：生产端贵在时间和 token，消费端只要复制一个文件。
+# 工具只管"找出候选"，值不值得留下仍然靠人。
+
+ASSET_KINDS = {
+    ".geojson": "地理数据", ".json": "结构化数据", ".jsonl": "语料/记录",
+    ".csv": "表格", ".tsv": "表格", ".svg": "矢量图形",
+    ".png": "图片", ".jpg": "图片", ".webp": "图片", ".gif": "图片",
+    ".webm": "视频/动画", ".mp4": "视频/动画", ".apng": "视频/动画",
+    ".ttf": "字体", ".otf": "字体", ".woff2": "字体",
+    ".md": "长文/文档",
+}
+SKIP_DIRS = {"node_modules", ".git", "dist", "build", "__pycache__", ".venv", "venv",
+             ".next", "target", "vendor", ".cache", "_raw", "_digests", "_pending"}
+SKIP_NAMES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "poetry.lock",
+              "Cargo.lock", "composer.lock", "package.json", "tsconfig.json"}
+
+
+def count_entries(path, ext):
+    """只对能安全逐行读的格式数条目，绝不整份读大 JSON"""
+    if ext not in (".jsonl", ".csv", ".tsv"):
+        return None
+    n = 0
+    try:
+        with open(path, "rb") as f:
+            for _ in f:
+                n += 1
+    except OSError:
+        return None
+    return n
+
+
+def cmd_assets(args):
+    root = os.path.abspath(getattr(args, "assets_dir", None) or args.dir or ".")
+    if not os.path.isdir(root):
+        print("目录不存在：{}".format(root))
+        return 2
+    min_bytes = int(args.min_kb * 1024)
+    # 图片/视频/字体单独设更高门槛：普通截图和缩略图不算资产，
+    # 成堆的同类素材交给「素材集」那条规则去发现。
+    floor = {"图片": 2 * 1048576, "视频/动画": 5 * 1048576, "字体": 524288}
+
+    found = []
+    dir_media = {}
+
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if d not in SKIP_DIRS and not d.startswith(".")]
+        if dp[len(root):].count(os.sep) > args.depth:
+            dns[:] = []
+        for fn in fns:
+            if fn in SKIP_NAMES:
+                continue
+            ext = os.path.splitext(fn)[1].lower()
+            kind = ASSET_KINDS.get(ext)
+            if not kind:
+                continue
+            p = os.path.join(dp, fn)
+            try:
+                size = os.path.getsize(p)
+            except OSError:
+                continue
+            if kind in ("图片", "视频/动画", "字体"):
+                dir_media[dp] = dir_media.get(dp, 0) + 1
+            if size < max(min_bytes, floor.get(kind, 0)):
+                continue
+            found.append({"path": p, "size": size, "kind": kind,
+                          "entries": count_entries(p, ext)})
+
+    for dp, n in sorted(dir_media.items(), key=lambda kv: -kv[1]):
+        if n >= args.min_media:
+            total = 0
+            try:
+                for fn in os.listdir(dp):
+                    fp = os.path.join(dp, fn)
+                    if os.path.isfile(fp):
+                        total += os.path.getsize(fp)
+            except OSError:
+                pass
+            found.append({"path": dp, "size": total, "kind": "素材集",
+                          "entries": n, "isdir": True})
+
+    found.sort(key=lambda x: -x["size"])
+    found = found[:args.top]
+
+    if not found:
+        print("没有找到明显的大块资产（阈值 {} KB）。".format(args.min_kb))
+        return 0
+
+    total = sum(x["size"] for x in found)
+    print("扫描：{}\n阈值：{} KB 以上（视频/字体/素材集不限）\n".format(root, args.min_kb))
+    print("{:>8}  {:<10} {:>8}  {}".format("体积", "类型", "规模", "路径"))
+    print("-" * 104)
+    for x in found:
+        scale = "{} 个".format(x["entries"]) if x.get("isdir") else (
+            "{} 行".format(x["entries"]) if x["entries"] is not None else "")
+        print("{:>7.1f}M  {:<10} {:>8}  {}".format(
+            x["size"] / 1048576, x["kind"], scale, x["path"]))
+
+    print("\n共 {} 项，合计 {:.1f} MB".format(len(found), total / 1048576))
+    print("\n下一步（人工判断，工具不替你做）：")
+    print("  1. 它是数据/内容，而不是逻辑？")
+    print("  2. 重做一遍要花 10 次以上对话或人工？")
+    print("  3. 换个项目还能直接用？")
+    print("  三条都「是」→ 单独存一份，记进资产清单。")
+
+    if args.out:
+        lines = ["# 资产候选（{} 扫描）".format(now().strftime("%Y-%m-%d %H:%M")), "",
+                 "> 只是候选。值不值得留，按三条判据人工判断。", "",
+                 "| 体积 | 类型 | 规模 | 路径 |", "|---|---|---|---|"]
+        for x in found:
+            scale = "{} 个".format(x["entries"]) if x.get("isdir") else (
+                "{} 行".format(x["entries"]) if x["entries"] is not None else "—")
+            lines.append("| {:.1f} MB | {} | {} | `{}` |".format(
+                x["size"] / 1048576, x["kind"], scale, x["path"]))
+        lines += ["", "## 判据", "",
+                  "1. 是数据/内容而不是逻辑",
+                  "2. 重做要花 10 次以上对话或人工",
+                  "3. 换个项目还能用", ""]
+        with open(os.path.abspath(args.out), "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+        print("\n清单已写出：{}".format(os.path.abspath(args.out)))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(prog="akashic", description="对话沉淀工具（本地、零依赖）")
     ap.add_argument("--dir", help="笔记目录（默认 ./session-notes 或 $AKASHIC_DIR）")
@@ -260,6 +384,15 @@ def main():
 
     p = sub.add_parser("index", help="重建 INDEX.md")
     p.set_defaults(func=cmd_index)
+
+    p = sub.add_parser("assets", help="扫出可复用的「具体内容」（大块数据/素材）")
+    p.add_argument("--dir", dest="assets_dir", help="要扫的目录，默认当前目录")
+    p.add_argument("--min-kb", type=float, default=100, help="体积阈值（KB），默认 100")
+    p.add_argument("--min-media", type=int, default=20, help="素材集判定：同目录几个起算，默认 20")
+    p.add_argument("--depth", type=int, default=6, help="最大递归深度，默认 6")
+    p.add_argument("--top", type=int, default=40, help="最多列出几项，默认 40")
+    p.add_argument("--out", help="把候选清单写成 Markdown")
+    p.set_defaults(func=cmd_assets)
 
     args = ap.parse_args()
     if not getattr(args, "func", None):

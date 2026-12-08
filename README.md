@@ -90,6 +90,7 @@ python akashic.py init                  # 建目录（默认 ./session-notes）
 python akashic.py log "改了什么，结论是什么"
 python akashic.py scan                  # 找出上次扫描后有变化的文件
 python akashic.py index                 # 重建 INDEX.md
+python akashic.py assets --dir D:/Projects   # 扫出可复用的『具体内容』
 ```
 
 `akashic.py` 是单文件、纯标准库、Python 3.8+，不动网络。
