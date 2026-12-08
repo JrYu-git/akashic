@@ -92,6 +92,7 @@ python akashic.py scan                  # 找出上次扫描后有变化的文�
 python akashic.py index                 # 重建 INDEX.md
 python akashic.py assets --dir D:/Projects   # 扫出可复用的『具体内容』
 python akashic.py reconcile --sessions ~/.dsh/sessions   # 对账：该记几条 vs 实际几条
+python akashic.py idea "一个想法" --tag 杂项      # 丢进想法收件箱，改天再决定
 ```
 
 `akashic.py` 是单文件、纯标准库、Python 3.8+，不动网络。

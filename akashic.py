@@ -643,6 +643,121 @@ def cmd_reconcile(args):
     return 0
 
 
+# ------------------------------------------------------------------ idea
+# 想法收件箱：随手丢，别在丢的时候做判断；定期翻的时候才分类。
+
+IDEA_FILE = "_想法.jsonl"
+IDEA_VIEW = "想法.md"
+STATUSES = ("收件箱", "排期", "完成", "放弃")
+
+
+def _idea_path(root):
+    return os.path.join(root, IDEA_FILE)
+
+
+def _load_ideas(root):
+    p = _idea_path(root)
+    out = []
+    if not os.path.exists(p):
+        return out
+    with open(p, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return out
+
+
+def _save_ideas(root, ideas):
+    p = _idea_path(root)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        for i in ideas:
+            f.write(json.dumps(i, ensure_ascii=False) + "\n")
+    os.replace(tmp, p)
+
+
+def _render_ideas(root, ideas):
+    groups = {s: [] for s in STATUSES}
+    for i in ideas:
+        groups.setdefault(i.get("status", "收件箱"), []).append(i)
+    lines = ["# 想法库", "",
+             "> 丢进来的时候不要判断，翻的时候再决定做不做。", "",
+             "| # | 状态 | 想法 | 标签 | 记于 |", "|---|---|---|---|---|"]
+    for st in STATUSES:
+        for i in groups.get(st, []):
+            tags = " ".join("#" + t for t in i.get("tags", []))
+            lines.append("| {} | {} | {} | {} | {} |".format(
+                i["id"], st, i["text"], tags, i["ts"][:10]))
+    lines.append("")
+    for st in STATUSES:
+        n = len(groups.get(st, []))
+        if n:
+            lines.append("- {}：{} 条".format(st, n))
+    with open(os.path.join(root, IDEA_VIEW), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+
+
+def cmd_idea(args):
+    root = os.path.abspath(getattr(args, "notes_dir", None) or args.dir or DEFAULT_DIR)
+    os.makedirs(root, exist_ok=True)
+    ideas = _load_ideas(root)
+
+    if args.done or args.drop or args.schedule:
+        target = int(args.done or args.drop or args.schedule)
+        hit = next((i for i in ideas if i["id"] == target), None)
+        if not hit:
+            print("没有 #{} 这条".format(target))
+            return 2
+        hit["status"] = "完成" if args.done else ("放弃" if args.drop else "排期")
+        _save_ideas(root, ideas)
+        _render_ideas(root, ideas)
+        print("#{} → {}".format(target, hit["status"]))
+        return 0
+
+    if args.review or (not args.text and sys.stdin.isatty()):
+        _render_ideas(root, ideas)
+        counts = {}
+        for i in ideas:
+            counts[i.get("status", "收件箱")] = counts.get(i.get("status", "收件箱"), 0) + 1
+        if not ideas:
+            print("想法库是空的。丢第一条：akashic.py idea \"...\"")
+            return 0
+        print(" / ".join("{} {}".format(k, counts.get(k, 0)) for k in STATUSES if counts.get(k)))
+        inbox = [i for i in ideas if i.get("status", "收件箱") == "收件箱"]
+        if inbox:
+            print("\n收件箱（等着做决定的）：")
+            for i in inbox:
+                tags = " ".join("#" + t for t in i.get("tags", []))
+                print("  #{:<3} {}  {}".format(i["id"], i["text"][:50], tags))
+        print("\n视图已更新：{}".format(os.path.join(root, IDEA_VIEW)))
+        print("标记：--schedule N 排期 / --done N 完成 / --drop N 放弃")
+        return 0
+
+    text = args.text
+    if not text and not sys.stdin.isatty():
+        text = sys.stdin.read()
+    text = (text or "").strip()
+    if not text:
+        print("写点东西再丢进来。")
+        return 2
+
+    nid = max([i["id"] for i in ideas], default=0) + 1
+    item = {"id": nid, "ts": now().strftime("%Y-%m-%d %H:%M"),
+            "text": " ".join(text.split()),
+            "tags": [t.strip("#") for t in (args.tag or []) if t.strip()],
+            "status": "收件箱"}
+    ideas.append(item)
+    _save_ideas(root, ideas)
+    _render_ideas(root, ideas)
+    print("已丢进想法库 #{}：{}".format(nid, item["text"][:60]))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(prog="akashic", description="对话沉淀工具（本地、零依赖）")
     ap.add_argument("--dir", help="笔记目录（默认 ./session-notes 或 $AKASHIC_DIR）")
@@ -681,6 +796,16 @@ def main():
     p.add_argument("--repair", action="store_true", help="把缺口补进流水")
     p.add_argument("--force", action="store_true", help="连已有流水的会话也补")
     p.set_defaults(func=cmd_reconcile)
+
+    p = sub.add_parser("idea", help="想法收件箱：随手丢，定期翻")
+    p.add_argument("text", nargs="?", help="想法内容；省略则从 stdin 读")
+    p.add_argument("--tag", action="append", help="标签，可重复：--tag 游戏 --tag 门面")
+    p.add_argument("--review", action="store_true", help="看收件箱并更新 想法.md")
+    p.add_argument("--schedule", metavar="N", help="第 N 条标记为排期")
+    p.add_argument("--done", metavar="N", help="第 N 条标记为完成")
+    p.add_argument("--drop", metavar="N", help="第 N 条标记为放弃")
+    p.add_argument("--notes", dest="notes_dir", help="笔记目录，默认 ./session-notes")
+    p.set_defaults(func=cmd_idea)
 
     args = ap.parse_args()
     if not getattr(args, "func", None):
