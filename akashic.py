@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 akashic · 单文件零依赖的命令行工具
@@ -681,6 +681,18 @@ def _save_ideas(root, ideas):
     os.replace(tmp, p)
 
 
+def _clusters(ideas, min_size=2):
+    """按标签把还没定论的想法聚起来，只是提示，不替人决定合不合并。"""
+    buckets = {}
+    for i in ideas:
+        if i.get("status") in ("完成", "放弃"):
+            continue
+        tags = i.get("tags") or []
+        for t in (tags or ["无标签"]):
+            buckets.setdefault(t, []).append(i)
+    return {k: v for k, v in sorted(buckets.items()) if len(v) >= min_size}
+
+
 def _render_ideas(root, ideas):
     groups = {s: [] for s in STATUSES}
     for i in ideas:
@@ -698,6 +710,18 @@ def _render_ideas(root, ideas):
         n = len(groups.get(st, []))
         if n:
             lines.append("- {}：{} 条".format(st, n))
+
+    clusters = _clusters(ideas)
+    if clusters:
+        lines += ["", "## 可能的项目", "",
+                  "> 同一标签只说明同领域。能不能合成一个仓库，看三件事：",
+                  "> 共享同一份数据、共享同一个使用场景、共享同一条迭代节奏。", ""]
+        for tag, items in clusters.items():
+            lines.append("### #{}  ·  {} 条".format(tag, len(items)))
+            for i in items:
+                lines.append("- #{} {}（{}）".format(i["id"], i["text"], i.get("status", "收件箱")))
+            lines.append("")
+
     with open(os.path.join(root, IDEA_VIEW), "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 
@@ -717,6 +741,21 @@ def cmd_idea(args):
         _save_ideas(root, ideas)
         _render_ideas(root, ideas)
         print("#{} → {}".format(target, hit["status"]))
+        return 0
+
+    if args.cluster:
+        _render_ideas(root, ideas)
+        clusters = _clusters(ideas)
+        if not clusters:
+            print("还没有成堆的想法。至少两条同标签才会出现在这里。")
+            return 0
+        for tag, items in clusters.items():
+            print("#{}  ·  {} 条".format(tag, len(items)))
+            for i in items:
+                print("   #{} [{}] {}".format(i["id"], i.get("status", "收件箱"), i["text"][:56]))
+            print()
+        print("判断能不能合成一个仓库，看三条：共享数据 / 共享场景 / 共享迭代节奏。")
+        print("同标签只说明同领域，不等于同一个产品。")
         return 0
 
     if args.review or (not args.text and sys.stdin.isatty()):
@@ -801,6 +840,7 @@ def main():
     p.add_argument("text", nargs="?", help="想法内容；省略则从 stdin 读")
     p.add_argument("--tag", action="append", help="标签，可重复：--tag 游戏 --tag 门面")
     p.add_argument("--review", action="store_true", help="看收件箱并更新 想法.md")
+    p.add_argument("--cluster", action="store_true", help="按标签聚合，看哪些想法可能属于同一个项目")
     p.add_argument("--schedule", metavar="N", help="第 N 条标记为排期")
     p.add_argument("--done", metavar="N", help="第 N 条标记为完成")
     p.add_argument("--drop", metavar="N", help="第 N 条标记为放弃")
