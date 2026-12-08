@@ -1,4 +1,4 @@
-# 追加到项目的 AGENTS.md / CLAUDE.md / .cursorrules 末尾
+﻿# 追加到项目的 AGENTS.md / CLAUDE.md / .cursorrules 末尾
 
 ## 会话流水（每轮必做）
 
@@ -42,3 +42,21 @@ python akashic.py log "做了什么、结论是什么"
 
 把流水整理成正式沉淀文件 `YYYY-MM-DD-主题.md`（七节结构见 SPEC.md），
 并在 `INDEX.md` 追加一行。流水文件保留，不删。
+
+## 听到什么就做什么（自然语言 → 命令）
+
+用户不会记命令，只会说人话。按这张表转：
+
+| 用户说 | 你跑 |
+|---|---|
+| 「记一下 …」「记一笔」「写进流水」 | `python akashic.py log "…"` |
+| 「写份总结」「沉淀一下」 | 按七节写一份 `YYYY-MM-DD-主题.md` |
+| 「更新索引」 | `python akashic.py index` |
+| 「有什么新的」「扫一眼」 | `python akashic.py scan -v` |
+| 「丢了什么想法」「翻翻想法库」 | `python akashic.py idea --review` |
+| 「这个想法排期 / 做完了 / 不做了」 | `--schedule N` / `--done N` / `--drop N` |
+| 「哪些能合成一个项目」 | `python akashic.py idea --cluster` |
+| 「有没有偷懒没记」 | `python akashic.py reconcile --sessions ~/.dsh/sessions` |
+| 「有什么能复用的东西」 | `python akashic.py assets --dir <项目>` |
+
+规矩：**不要让用户记命令，也不要让他复制粘贴路径**。你自己跑，只回报结果（一句话 + 关键数字）。
