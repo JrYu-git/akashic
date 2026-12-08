@@ -130,7 +130,7 @@ def load_ignore(root):
         return path_rules, sid_rules
     with open(p, encoding="utf-8", errors="replace") as f:
         for line in f:
-            line = line.split("#", 1)[0].strip()
+            line = line.lstrip("\ufeff").split("#", 1)[0].strip()
             if not line:
                 continue
             if line.lower().startswith("sid:"):
