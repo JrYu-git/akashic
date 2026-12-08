@@ -363,6 +363,235 @@ def cmd_assets(args):
     return 0
 
 
+# ------------------------------------------------------------------ reconcile
+# 「每次都记账」不能只靠自觉。这里拿会话日志当真相源，对账 + 补齐。
+# 跨平台：不写死任何路径，会话目录用参数传；没有 zstd 库就跳过压缩文件。
+
+SYNTHETIC = ("the approval policy changed", "<system-reminder>", "<current_runtime",
+             "current runtime context", "<environment_context>", "<user_info>")
+
+
+def iter_session_files(root):
+    """找出所有会话记录文件"""
+    out = []
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if not d.startswith(".")]
+        for fn in fns:
+            if fn.endswith(".jsonl") or fn.endswith(".jsonl.zstd"):
+                out.append(os.path.join(dp, fn))
+    return sorted(out)
+
+
+def read_session_lines(path):
+    """返回文本行；压缩文件需要 pyzstd/zstandard，没有就返回 None"""
+    if path.endswith(".zstd"):
+        try:
+            import pyzstd  # type: ignore
+            with open(path, "rb") as f:
+                data = pyzstd.decompress(f.read())
+            return data.decode("utf-8", "replace").splitlines()
+        except ImportError:
+            pass
+        try:
+            import zstandard  # type: ignore
+            with open(path, "rb") as f:
+                dctx = zstandard.ZstdDecompressor()
+                return dctx.stream_reader(f).read().decode("utf-8", "replace").splitlines()
+        except Exception:
+            return None
+        except ImportError:
+            return None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().splitlines()
+    except OSError:
+        return None
+
+
+def flatten(content):
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for c in content:
+            if isinstance(c, str):
+                parts.append(c)
+            elif isinstance(c, dict):
+                if c.get("type") == "reasoning":
+                    continue
+                for k in ("text", "content", "value"):
+                    v = c.get(k)
+                    if isinstance(v, str):
+                        parts.append(v)
+                        break
+        return "\n".join(parts)
+    if isinstance(content, dict):
+        if "content" in content:
+            return flatten(content["content"])
+        return content.get("text") or ""
+    return ""
+
+
+def parse_session(path):
+    """解析出一轮的列表：[{user, reply}]，以及会话元信息"""
+    lines = read_session_lines(path)
+    if lines is None:
+        return None
+    meta, turns, cur = {}, [], None
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        t = ev.get("type", "")
+        if t == "session" and not meta:
+            meta = ev
+            continue
+        if t not in ("user/message", "assistant/message"):
+            continue
+        data = ev.get("data") or ev
+        body = flatten(data.get("content") or data.get("message")).strip()
+        if not body:
+            continue
+        low = body.lower()
+        if any(low.startswith(s) for s in SYNTHETIC):
+            continue
+        if t.startswith("user"):
+            if cur:
+                turns.append(cur)
+            cur = {"user": body, "reply": ""}
+        elif cur is not None and not cur["reply"]:
+            cur["reply"] = body
+    if cur:
+        turns.append(cur)
+    return {"meta": meta, "turns": turns}
+
+
+def count_flow_entries(path):
+    if not os.path.exists(path):
+        return 0
+    n = 0
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if line.startswith("## "):
+                n += 1
+    return n
+
+
+def brief(s, n=70):
+    s = " ".join((s or "").split())
+    return s[:n] + ("…" if len(s) > n else "")
+
+
+def cmd_reconcile(args):
+    notes = os.path.abspath(getattr(args, "notes_dir", None) or args.dir or DEFAULT_DIR)
+    sessions = os.path.expanduser(getattr(args, "sessions", None) or "~/.dsh/sessions")
+    if not os.path.isdir(sessions):
+        print("会话目录不存在：{}".format(sessions))
+        print("用 --sessions 指定它（不同客户端位置不同，如 ~/.claude/projects、~/Library/...）")
+        return 2
+    ensure_layout(notes)
+    flow_dir = os.path.join(notes, FLOW)
+
+    since = None
+    if args.since:
+        since = datetime.datetime.strptime(args.since, "%Y-%m-%d")
+
+    rows, skipped = [], 0
+    trivial = 0
+    for p in iter_session_files(sessions):
+        parsed = parse_session(p)
+        if parsed is None:
+            skipped += 1
+            continue
+        # 子代理会话只有一轮，不是"对话"，单独计数不算缺口
+        # 注意：分叉出来的会话也有 parentSession，但 origin 不是 subagent，要算
+        meta = parsed["meta"]
+        if str(meta.get("origin", "")).lower() == "subagent":
+            trivial += 1
+            continue
+        turns = parsed["turns"]
+        if not turns:
+            continue
+        created = meta.get("createdAt")
+        if isinstance(created, (int, float)) and created > 1e11:
+            created = datetime.datetime.fromtimestamp(created / 1000)
+        elif not isinstance(created, datetime.datetime):
+            created = datetime.datetime.fromtimestamp(os.path.getmtime(p))
+        if since and created < since:
+            continue
+        sid = meta.get("id") or os.path.basename(os.path.dirname(p)) or os.path.basename(p)
+        sid = re.sub(r"^session-", "", str(sid))
+        sid8 = re.sub(r"[^A-Za-z0-9_-]", "", sid)[:8] or "session"
+        flow = os.path.join(flow_dir, sid8 + ".md")
+        rows.append({"sid8": sid8, "created": created, "turns": turns,
+                     "flow": flow, "have": count_flow_entries(flow)})
+
+    if not rows:
+        print("没解析出任何对话（目录 {}）。".format(sessions))
+        if skipped:
+            print("跳过 {} 个读不了的文件".format(skipped))
+        if trivial:
+            print("忽略 {} 个子代理会话".format(trivial))
+        return 0
+
+    rows.sort(key=lambda r: r["created"])
+    print("会话 {} 个   缺口统计\n".format(len(rows)))
+    print("{:<10} {:<17} {:>5} {:>5} {:>5}  {}".format("会话", "创建", "应写", "实际", "缺口", "状态"))
+    print("-" * 70)
+    gap_total = 0
+    for r in rows:
+        gap = len(r["turns"]) - r["have"]
+        gap_total += max(gap, 0)
+        state = "无流水" if r["have"] == 0 else ("齐" if gap <= 0 else "缺 {} 条".format(gap))
+        print("{:<10} {:<17} {:>5} {:>5} {:>5}  {}".format(
+            r["sid8"], r["created"].strftime("%Y-%m-%d %H:%M"),
+            len(r["turns"]), r["have"], gap, state))
+    print("\n合计缺口：{} 条".format(gap_total))
+    if skipped:
+        print("跳过 {} 个压缩会话（需要 pyzstd：pip install pyzstd）".format(skipped))
+
+    if not args.repair:
+        print("\n加 --repair 可把缺口按会话日志补进 _流水/（已写的会话不动，避免和实时写入打架）")
+        return 0
+
+    print("\n=== 补齐 ===")
+    fixed = 0
+    for r in rows:
+        gap = len(r["turns"]) - r["have"]
+        if gap <= 0:
+            continue
+        if r["have"] > 0 and not args.force:
+            print("  {} 已有 {} 条，跳过（--force 可强补）".format(r["sid8"], r["have"]))
+            continue
+        missing = r["turns"][r["have"]:]
+        lines = []
+        for t in missing:
+            lines.append("## 自动补齐 · {}".format(brief(t["user"], 40)))
+            lines.append("- 做了什么：{}".format(brief(t["user"], 140)))
+            lines.append("- 结论/产物：{}".format(brief(t["reply"], 160) or "（该轮无文字回复）"))
+            lines.append("- 坑：未记录（本条由日志还原）")
+            lines.append("")
+        os.makedirs(flow_dir, exist_ok=True)
+        head = ""
+        if not os.path.exists(r["flow"]):
+            head = "# 会话流水 · {}\n\n- 建立：{}\n- 说明：由 reconcile 从会话日志还原\n\n---\n\n".format(
+                r["sid8"], now().strftime("%Y-%m-%d %H:%M"))
+        with open(r["flow"], "a", encoding="utf-8") as f:
+            if head:
+                f.write(head)
+            f.write("\n".join(lines) + "\n")
+        fixed += len(missing)
+        print("  {} 补了 {} 条".format(r["sid8"], len(missing)))
+    print("\n共补 {} 条。".format(fixed))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(prog="akashic", description="对话沉淀工具（本地、零依赖）")
     ap.add_argument("--dir", help="笔记目录（默认 ./session-notes 或 $AKASHIC_DIR）")
@@ -393,6 +622,14 @@ def main():
     p.add_argument("--top", type=int, default=40, help="最多列出几项，默认 40")
     p.add_argument("--out", help="把候选清单写成 Markdown")
     p.set_defaults(func=cmd_assets)
+
+    p = sub.add_parser("reconcile", help="对账：会话日志 vs 流水条数，可补齐")
+    p.add_argument("--notes", dest="notes_dir", help="笔记目录，默认 ./session-notes")
+    p.add_argument("--sessions", help="会话日志目录，如 ~/.dsh/sessions")
+    p.add_argument("--since", help="只看该日期之后的会话，格式 YYYY-MM-DD")
+    p.add_argument("--repair", action="store_true", help="把缺口补进流水")
+    p.add_argument("--force", action="store_true", help="连已有流水的会话也补")
+    p.set_defaults(func=cmd_reconcile)
 
     args = ap.parse_args()
     if not getattr(args, "func", None):

@@ -232,11 +232,39 @@ python akashic.py index
 
 会话日志就是真相源。每句话都有记录，数一数就知道该有几条流水：
 
-```
-应写条数（用户消息数） vs 实际条数（流水里 ## 开头行数）
+```bash
+python akashic.py reconcile --notes ./session-notes --sessions ~/.dsh/sessions
 ```
 
-差值就是偷的懒。可以写个小脚本做这件事（参考实现：扫描 `~/.dsh/sessions` 下的 `.jsonl` 文件，统计 `user/message` 事件数）。
+输出一张表：
+
+```
+会话         创建                   应写    实际    缺口  状态
+fa6be027   2026-12-04 22:03     34     6    28  缺 28 条
+4e5a05f1   2026-12-05 00:09     75    17    58  缺 58 条
+3e0480db   2026-12-05 17:45     12    12     0  齐
+```
+
+只列真对话，子代理会话会自动排除。
+
+**补齐**（从日志还原，不改已写的会话）：
+
+```bash
+python akashic.py reconcile --sessions ~/.dsh/sessions --repair
+python akashic.py reconcile --sessions ~/.dsh/sessions --repair --force   # 连已有流水的也补
+```
+
+默认不碰已经有流水的会话——因为那些可能正在被实时写入，插进去会错位。
+
+**会话目录在哪**各不相同：
+
+| 客户端 | 大致位置 |
+|---|---|
+| DSH | `~/.dsh/sessions` |
+| Claude Code | `~/.claude/projects` |
+| 其他 | 看客户端设置里的"数据目录" |
+
+压缩存储的会话（`.jsonl.zstd`）需要 `pip install pyzstd`，不装就跳过并提示。
 
 实测数据：26 个会话里 **23 个一条没写**——规则立起来的第一天，只有 3 个会话照做。
 
