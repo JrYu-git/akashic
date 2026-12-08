@@ -136,6 +136,42 @@ python desk_idea.py --dir ./session-notes
 `bs
 CreateObject("WScript.Shell").Run "pythonw ""D:\path\to\akashic\desk_idea.py"" --dir ""D:\path\to\notes""", 0, False
 `
+
+## 不想让它读的东西：`.akashicignore`
+
+有些工作区、有些对话不该被碰到——测试环境、客户资料、还没公开的东西。
+
+在笔记目录根放一个 `.akashicignore`：
+
+```
+# 整个工作区，不读也不写
+D:/work/客户项目/**
+D:/Projects/_内部测试/**
+
+# 笔记目录内的路径
+/secrets/**
+未公开/**
+
+# 某个对话：按会话号前缀
+sid:2c6fd5b0
+```
+
+生效范围：
+
+| 命令 | 行为 |
+|---|---|
+| `scan` `index` `assets` | 跳过命中项 |
+| `reconcile` | 跳过该会话，**不计入缺口** |
+| `log` `idea` | 命中就拒绝写入 |
+| 发给外部服务（Agnes 等） | **发送前再查一次，命中就中止** |
+
+查看当前规则：
+
+```bash
+python akashic.py ignore
+python akashic.py ignore --add "D:/work/客户/**"
+```
+
 ## 不做的事
 
 - ❌ 不连任何 API

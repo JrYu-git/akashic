@@ -87,6 +87,118 @@ def resolve_flow(flow_dir, sid_key):
     return None
 
 
+# ------------------------------------------------------------------ ignore
+# 「阿卡夏不能读的内容清单」。格式学 .gitignore：
+#   绝对路径 / 相对笔记目录的路径 / 目录加 ** / 会话号用 sid: 前缀
+# 出口（发给外部服务）必须 fail-closed：命中就中止，不是警告。
+
+IGNORE_FILE = ".akashicignore"
+
+
+def _norm(p):
+    return os.path.abspath(p).replace("\\", "/").rstrip("/")
+
+
+def _rule_to_regex(pattern):
+    """把 glob 转正则：** → 任意层，* → 单层内任意，? → 单字符"""
+    out, i = [], 0
+    pattern = pattern.replace("\\", "/")
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "*":
+            if pattern[i:i + 2] == "**":
+                out.append(".*")
+                i += 2
+                continue
+            out.append("[^/]*")
+            i += 1
+            continue
+        if c == "?":
+            out.append("[^/]")
+            i += 1
+            continue
+        out.append(re.escape(c))
+        i += 1
+    return re.compile("^" + "".join(out) + "$")
+
+
+def load_ignore(root):
+    """返回 (path_rules, sid_rules)。path_rules 里是 (原文, 正则)"""
+    p = os.path.join(root, IGNORE_FILE)
+    path_rules, sid_rules = [], []
+    if not os.path.exists(p):
+        return path_rules, sid_rules
+    with open(p, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            if line.lower().startswith("sid:"):
+                sid_rules.append(re.sub(r"^session-", "", line[4:].strip()))
+                continue
+            if line.endswith("/"):
+                line = line.rstrip("/") + "/**"
+            if not os.path.isabs(line.replace("/", os.sep)):
+                line = _norm(os.path.join(root, line))
+            else:
+                line = line.replace("\\", "/")
+            path_rules.append((line, _rule_to_regex(line)))
+    return path_rules, sid_rules
+
+
+def is_ignored_path(path, rules):
+    if not rules:
+        return False
+    target = _norm(path)
+    for _raw, rx in rules:
+        if rx.match(target):
+            return True
+    return False
+
+
+def is_ignored_sid(sid, sid_rules):
+    if not sid_rules:
+        return False
+    s = re.sub(r"^session-", "", str(sid))
+    return any(s == r.rstrip("*") or s.startswith(r.rstrip("*")) for r in sid_rules)
+
+
+def cmd_ignore(args):
+    root = os.path.abspath(getattr(args, "notes_dir", None) or args.dir or DEFAULT_DIR)
+    os.makedirs(root, exist_ok=True)
+    path_rules, sid_rules = load_ignore(root)
+    p = os.path.join(root, IGNORE_FILE)
+
+    if args.add:
+        line = args.add.strip()
+        with open(p, "a", encoding="utf-8") as f:
+            if os.path.getsize(p) == 0 if os.path.exists(p) else True:
+                f.write("# 阿卡夏不读不写的内容清单（格式学 .gitignore）\n"
+                        "# 绝对路径 / 相对本目录的路径 / 目录加 ** / 会话号用 sid:\n")
+            f.write(line + "\n")
+        print("已加入：{}".format(line))
+        return 0
+
+    if not path_rules and not sid_rules:
+        print("清单是空的：{}".format(p))
+        print("加一条：akashic.py ignore --add \"D:/work/客户项目/**\"")
+        print("        akashic.py ignore --add \"sid:2c6fd5b0\"")
+        return 0
+
+    print("清单：{}\n".format(p))
+    if path_rules:
+        print("路径规则：")
+        for raw, _rx in path_rules:
+            print("  {}".format(raw))
+    if sid_rules:
+        print("会话规则：")
+        for s in sid_rules:
+            print("  sid:{}".format(s))
+    print("\n生效范围：scan / index / assets / reconcile / log / idea 全部跳过；")
+    print("agnes_feed 在发送前拦截（fail-closed）。")
+    return 0
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -152,6 +264,10 @@ def cmd_log(args):
     flow_dir = os.path.join(root, FLOW)
     # 已有流水（不管历史上是几位命名）就续写它，别另起一个新文件把历史劈成两半
     path = resolve_flow(flow_dir, sid) or os.path.join(flow_dir, sid + ".md")
+    _rules, _ = load_ignore(root)
+    if is_ignored_path(path, _rules):
+        print("这个位置在排除清单里，拒绝写入：{}".format(path))
+        return 3
     stamp = now().strftime("%H:%M")
     first, _, rest = text.partition("\n")
     lines = ["", "## {} · {}".format(stamp, first.strip())]
@@ -192,6 +308,9 @@ def cmd_scan(args):
         for name in sorted(os.listdir(flow_dir)):
             if name.endswith(".md"):
                 files.append(os.path.join(flow_dir, name))
+
+    _prules, _ = load_ignore(root)
+    files = [f for f in files if not is_ignored_path(f, _prules)]
 
     changed = []
     for p in files:
@@ -236,11 +355,14 @@ def cmd_scan(args):
 def cmd_index(args):
     root = os.path.abspath(args.dir or DEFAULT_DIR)
     ensure_layout(root)
+    _irules, _ = load_ignore(root)
     rows = []
     for name in sorted(os.listdir(root)):
-        if not name.endswith(".md") or name.startswith("_") or name == "INDEX.md":
+        if not name.endswith(".md") or name.startswith("_") or name in ("INDEX.md", IDEA_VIEW):
             continue
         p = os.path.join(root, name)
+        if is_ignored_path(p, _irules):
+            continue
         info = read_front_matter(p)
         m = re.match(r"(\d{4}-\d{2}-\d{2})", name)
         rows.append({
@@ -309,8 +431,10 @@ def cmd_assets(args):
     found = []
     dir_media = {}
 
+    _arules, _ = load_ignore(root)
     for dp, dns, fns in os.walk(root):
-        dns[:] = [d for d in dns if d not in SKIP_DIRS and not d.startswith(".")]
+        dns[:] = [d for d in dns if d not in SKIP_DIRS and not d.startswith(".")
+                  and not is_ignored_path(os.path.join(dp, d), _arules)]
         if dp[len(root):].count(os.sep) > args.depth:
             dns[:] = []
         for fn in fns:
@@ -321,6 +445,8 @@ def cmd_assets(args):
             if not kind:
                 continue
             p = os.path.join(dp, fn)
+            if is_ignored_path(p, _arules):
+                continue
             try:
                 size = os.path.getsize(p)
             except OSError:
@@ -528,6 +654,8 @@ def cmd_reconcile(args):
         since = datetime.datetime.strptime(args.since, "%Y-%m-%d")
 
     # 第一遍：记录每个会话的轮数，供第二遍判断"分叉继承了多少"
+    _prules, _srules = load_ignore(notes)
+    ignored_n = 0
     first_pass = {}
     for p in iter_session_files(sessions):
         parsed = parse_session(p)
@@ -554,6 +682,9 @@ def cmd_reconcile(args):
             continue
         turns = parsed["turns"]
         if not turns:
+            continue
+        if is_ignored_sid(meta.get("id"), _srules):
+            ignored_n += 1
             continue
         created = meta.get("createdAt")
         if isinstance(created, (int, float)) and created > 1e11:
@@ -604,6 +735,8 @@ def cmd_reconcile(args):
             r["sid8"], r["created"].strftime("%Y-%m-%d %H:%M"),
             r["expected"], r["have"], gap, state))
     print("\n合计缺口：{} 条".format(gap_total))
+    if ignored_n:
+        print("按清单跳过 {} 个会话（不计缺口）".format(ignored_n))
     if skipped:
         print("跳过 {} 个压缩会话（需要 pyzstd：pip install pyzstd）".format(skipped))
 
@@ -729,6 +862,10 @@ def _render_ideas(root, ideas):
 def cmd_idea(args):
     root = os.path.abspath(getattr(args, "notes_dir", None) or args.dir or DEFAULT_DIR)
     os.makedirs(root, exist_ok=True)
+    _rules, _ = load_ignore(root)
+    if is_ignored_path(root, _rules):
+        print("这个目录在排除清单里，拒绝写入。")
+        return 3
     ideas = _load_ideas(root)
 
     if args.done or args.drop or args.schedule:
@@ -846,6 +983,11 @@ def main():
     p.add_argument("--drop", metavar="N", help="第 N 条标记为放弃")
     p.add_argument("--notes", dest="notes_dir", help="笔记目录，默认 ./session-notes")
     p.set_defaults(func=cmd_idea)
+
+    p = sub.add_parser("ignore", help="阿卡夏不读不写的内容清单")
+    p.add_argument("--add", help="追加一条规则，如 D:/work/客户/** 或 sid:2c6fd5b0")
+    p.add_argument("--notes", dest="notes_dir", help="笔记目录")
+    p.set_defaults(func=cmd_ignore)
 
     args = ap.parse_args()
     if not getattr(args, "func", None):
