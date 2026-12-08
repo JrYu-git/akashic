@@ -23,6 +23,18 @@ import akashic  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+def reveal_in_explorer(path):
+    """在系统文件管理器里定位并选中这个文件。只接受笔记目录内的真实文件。"""
+    import subprocess
+    path = os.path.abspath(path)
+    if sys.platform.startswith("win"):
+        subprocess.Popen(["explorer", "/select," + path])
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", path])
+    else:
+        subprocess.Popen(["xdg-open", os.path.dirname(path)])
+
+
 def raw_rules(notes):
     """返回清单文件的原始行（路径类 / 会话类分开），供界面显示与精确删除。"""
     p = os.path.join(notes, akashic.IGNORE_FILE)
@@ -178,6 +190,9 @@ h1{font-size:20px;margin:0;letter-spacing:.5px}
 .st.排期{background:#2b2b52;color:#a9a9ff}.st.完成{background:#22392f;color:#79d3a6}
 .mono{font-family:Consolas,monospace;font-size:12px}
 .empty{color:var(--dim);font-size:13px;padding:10px 0}
+.clickable{cursor:pointer;border-radius:6px;margin:0 -6px;padding-left:6px;padding-right:6px}
+.clickable:hover{background:rgba(91,91,214,.12)}
+.clue{color:var(--dim);font-size:11px;margin-left:8px;font-weight:400}
 input,button{font:inherit;color:var(--fg);background:#0f1118;border:1px solid var(--line);border-radius:7px;padding:7px 10px}
 input{flex:1}
 button{cursor:pointer;padding:7px 12px}
@@ -204,7 +219,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
     <div class="card"><h2>想法</h2><div id="ideas"></div></div>
   </div>
   <div>
-    <div class="card"><h2>最近沉淀</h2><div id="notes"></div></div>
+    <div class="card"><h2>最近沉淀<span class="clue" id="notehint"></span></h2><div id="notes"></div></div>
     <div class="card"><h2>会话 · 对账</h2><div id="sessions"></div></div>
   </div>
 </div>
@@ -252,7 +267,7 @@ function render() {
 
   $('notes').innerHTML = (state.notes_list || []).length
     ? state.notes_list.slice(0, 12).map(n =>
-        `<div class="row"><span class="t">${esc(n.date.slice(5))}</span><span>${esc(n.title)}<br><span class="sub">${esc(n.value)}</span></span></div>`).join('')
+        `<div class="row ${LIVE ? 'clickable' : ''}" ${LIVE ? `onclick="reveal('${esc(n.file)}')"` : ''}><span class="t">${esc((n.date||'').slice(5)) || '—'}</span><span>${esc(n.title)}<br><span class="sub">${esc(n.value)}</span></span></div>`).join('')
     : '<div class="empty">还没有沉淀</div>';
 
   const ss = (state.sessions || []).filter(s => !s.ignored).slice(0, 10);
@@ -271,6 +286,7 @@ function render() {
     ? sids.map(r => `<div class="li"><span class="k">sid:${esc(r)}</span>${LIVE ? `<button class="del" onclick="delRule('sid:${esc(r)}')">移除</button>` : ''}</div>`).join('')
     : '<div class="empty">没有会话规则</div>';
 
+  $('notehint').textContent = LIVE ? '点一条 → 在文件夹里定位' : '';
   $('ignhint').textContent = LIVE ? '改动会立刻写进 .akashicignore' : '静态模式只读；用 akashic.py serve 打开才能修改';
   $('addbtn').disabled = !LIVE;
   $('newrule').disabled = !LIVE;
@@ -284,6 +300,15 @@ async function api(path, body) {
   state = j.state; render();
 }
 
+async function reveal(file) {
+  if (!LIVE) return;
+  try {
+    const r = await fetch('/api/reveal', {method: 'POST', headers: {'content-type': 'application/json'},
+                                          body: JSON.stringify({file})});
+    const j = await r.json();
+    if (!r.ok) alert(j.error || '打不开');
+  } catch (e) { alert('打不开：' + e); }
+}
 function addRule(rule) { if (LIVE) api('/api/ignore/add', {rule}); }
 function delRule(rule) { if (LIVE) api('/api/ignore/remove', {rule}); }
 
@@ -376,6 +401,16 @@ def cmd_serve(args):
                             keep.append(line)
                     with open(ign, "w", encoding="utf-8") as f:
                         f.writelines(keep)
+                elif self.path == "/api/reveal":
+                    rel = (payload.get("file") or "").strip()
+                    target = os.path.abspath(os.path.join(notes, os.path.basename(rel)))
+                    if not rel or not os.path.exists(target):
+                        raise ValueError("文件不存在：%s" % rel)
+                    if not target.replace("\\", "/").startswith(notes.replace("\\", "/")):
+                        raise ValueError("只能定位笔记目录内的文件")
+                    reveal_in_explorer(target)
+                    self._send(200, json.dumps({"ok": True}, ensure_ascii=False))
+                    return
                 else:
                     self._send(404, json.dumps({"error": "no route"}, ensure_ascii=False))
                     return
