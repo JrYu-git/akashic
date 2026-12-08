@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 akashic · 单文件零依赖的命令行工具
@@ -502,7 +502,20 @@ def cmd_reconcile(args):
     if args.since:
         since = datetime.datetime.strptime(args.since, "%Y-%m-%d")
 
-    rows, skipped = [], 0
+    # 第一遍：记录每个会话的轮数，供第二遍判断"分叉继承了多少"
+    first_pass = {}
+    for p in iter_session_files(sessions):
+        parsed = parse_session(p)
+        if not parsed:
+            continue
+        meta = parsed["meta"]
+        sid = re.sub(r"^session-", "", str(meta.get("id") or ""))
+        if sid:
+            first_pass[sid] = {"turns": len(parsed["turns"]),
+                               "parent": str(meta.get("parentSession") or "").replace("session-", ""),
+                               "origin": str(meta.get("origin") or "")}
+
+    rows, skipped, forks = [], 0, 0
     trivial = 0
     for p in iter_session_files(sessions):
         parsed = parse_session(p)
@@ -510,7 +523,6 @@ def cmd_reconcile(args):
             skipped += 1
             continue
         # 子代理会话只有一轮，不是"对话"，单独计数不算缺口
-        # 注意：分叉出来的会话也有 parentSession，但 origin 不是 subagent，要算
         meta = parsed["meta"]
         if str(meta.get("origin", "")).lower() == "subagent":
             trivial += 1
@@ -528,9 +540,21 @@ def cmd_reconcile(args):
         sid = meta.get("id") or os.path.basename(os.path.dirname(p)) or os.path.basename(p)
         sid = re.sub(r"^session-", "", str(sid))
         sid8 = re.sub(r"[^A-Za-z0-9_-]", "", sid)[:8] or "session"
+
+        # 分叉会话：继承父会话的历史，只算自己新增的部分
+        parent = str(meta.get("parentSession") or "").replace("session-", "")
+        expected = len(turns)
+        if parent and parent in first_pass:
+            inherited = first_pass[parent]["turns"]
+            expected = max(0, expected - inherited)
+            if expected == 0:
+                forks += 1
+                continue
+
         flow = os.path.join(flow_dir, sid8 + ".md")
         rows.append({"sid8": sid8, "created": created, "turns": turns,
-                     "flow": flow, "have": count_flow_entries(flow)})
+                     "expected": expected, "flow": flow,
+                     "have": count_flow_entries(flow)})
 
     if not rows:
         print("没解析出任何对话（目录 {}）。".format(sessions))
@@ -538,6 +562,8 @@ def cmd_reconcile(args):
             print("跳过 {} 个读不了的文件".format(skipped))
         if trivial:
             print("忽略 {} 个子代理会话".format(trivial))
+        if forks:
+            print("忽略 {} 个分叉副本（历史已记在父会话里）".format(forks))
         return 0
 
     rows.sort(key=lambda r: r["created"])
@@ -546,12 +572,12 @@ def cmd_reconcile(args):
     print("-" * 70)
     gap_total = 0
     for r in rows:
-        gap = len(r["turns"]) - r["have"]
+        gap = r["expected"] - r["have"]
         gap_total += max(gap, 0)
         state = "无流水" if r["have"] == 0 else ("齐" if gap <= 0 else "缺 {} 条".format(gap))
         print("{:<10} {:<17} {:>5} {:>5} {:>5}  {}".format(
             r["sid8"], r["created"].strftime("%Y-%m-%d %H:%M"),
-            len(r["turns"]), r["have"], gap, state))
+            r["expected"], r["have"], gap, state))
     print("\n合计缺口：{} 条".format(gap_total))
     if skipped:
         print("跳过 {} 个压缩会话（需要 pyzstd：pip install pyzstd）".format(skipped))
@@ -563,7 +589,7 @@ def cmd_reconcile(args):
     print("\n=== 补齐 ===")
     fixed = 0
     for r in rows:
-        gap = len(r["turns"]) - r["have"]
+        gap = r["expected"] - r["have"]
         if gap <= 0:
             continue
         if r["have"] > 0 and not args.force:
