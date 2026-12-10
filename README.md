@@ -1,12 +1,21 @@
 ﻿# akashic
 
+> *Akashic records* — the mythical ledger of everything that ever happened.
+
+**Turn every AI conversation into a file the next session can pick up.**
+
+Zero dependencies. Zero network. Plain Markdown on your own disk.
+
+<sub>[English](README.en.md) · [完整手册](GUIDE.md) · [规范](SPEC.md) · [版本记录](VERSIONS.md)</sub>
+
+---
+
 > **阿卡夏记录**：传说中记载宇宙一切事件的那本账。对话会消失，但发生过的事不该消失。
-
-**让每次 AI 对话的产出都留下来。**
-
-踩过的坑、试出来的结论、做出来的东西，不该跟着聊天记录一起消失。这个项目只做一件事：把一次对话压缩成一份**下一个会话能直接接手**的文件。
-
-不联网、不上传、不装依赖。
+>
+> 踩过的坑、试出来的结论、做出来的东西，不该跟着聊天记录一起消失。这个项目只做一件事：
+> 把一次对话压缩成一份**下一个会话能直接接手**的文件。
+>
+> 不联网、不上传、不装依赖。
 
 ---
 
